@@ -25,7 +25,7 @@
 <script>
 (()=>{
 const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');let W,H,scale=2;
-function resize(){W=canvas.width=Math.floor(innerWidth*devicePixelRatio);canvas.height=Math.floor(innerHeight*devicePixelRatio);ctx.imageSmoothingEnabled=false}addEventListener('resize',resize);resize();console.log("Canvas:", canvas.width, canvas.height);console.log("Context:", ctx);
+function resize(){W=canvas.width=Math.floor(innerWidth*devicePixelRatio);H=canvas.height=Math.floor(innerHeight*devicePixelRatio);ctx.imageSmoothingEnabled=false;ctx.fillStyle="#ff0000";ctx.fillRect(0,0,canvas.width,canvas.height); }
 const tile=32,world={w:90,h:90},player={x:world.w*tile/2,y:world.h*tile/2,hp:100,maxHp:100,atk:12,def:2,level:1,xp:0,next:30,gold:25,speed:2.3,dir:0};
 window.getPixelPlayerData=()=>({x:player.x,y:player.y,hp:player.hp,maxHp:player.maxHp,atk:player.atk,def:player.def,level:player.level,xp:player.xp,next:player.next,gold:player.gold});
 window.applyPixelPlayerData=(d)=>{if(!d)return;for(const k of ['x','y','hp','maxHp','atk','def','level','xp','next','gold'])if(Number.isFinite(d[k]))player[k]=d[k];updateHud();};
