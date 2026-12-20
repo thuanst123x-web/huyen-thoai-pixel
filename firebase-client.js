@@ -1,5 +1,4 @@
 // @ts-nocheck
- document.getElementById("onlineStatus").textContent = "Firebase: đã tải file JS";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 
 import {
@@ -24,173 +23,195 @@ import { firebaseConfig } from "./firebase-config.js";
 
 const statusEl = document.getElementById("onlineStatus");
 
-const isConfigured =
-  firebaseConfig.apiKey !== "DAN_API_KEY_VAO_DAY" &&
-  firebaseConfig.projectId !== "TEN_PROJECT" &&
-  firebaseConfig.databaseURL.includes("firebasedatabase.app");
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getDatabase(app);
 
-if (!isConfigured) {
-  statusEl.textContent = "Firebase: chờ cấu hình";
-  window.accountMenu = () =>
-    alert("Hãy kiểm tra firebase-config.js và Realtime Database.");
-} else {
+let currentUser = null;
+let saveTimer = null;
+let presenceTimer = null;
+let presenceListener = null;
+let lastSaved = "";
+
+let remotePlayers = [];
+
+window.getRemotePlayers = () => remotePlayers;
+
+window.accountMenu = async () => {
+  if (currentUser) {
+    const choice = prompt(
+      `Đang đăng nhập: ${currentUser.email}\n1 = Đăng xuất\n2 = Lưu nhân vật`
+    );
+
+    if (choice === "1") await signOut(auth);
+    if (choice === "2") await saveCharacter();
+    return;
+  }
+
+  const choice = prompt(
+    "TÀI KHOẢN HUYỀN THOẠI PIXEL\n1 = Đăng ký\n2 = Đăng nhập"
+  );
+
+  if (choice !== "1" && choice !== "2") return;
+
+  const email = prompt("Nhập email:");
+  if (!email) return;
+
+  const password = prompt("Nhập mật khẩu:");
+  if (!password) return;
+
   try {
-    const app = initializeApp(firebaseConfig);
-    const auth = getAuth(app);
-    const db = getDatabase(app);
+    if (choice === "1") {
+      await createUserWithEmailAndPassword(auth, email.trim(), password);
+    } else {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+    }
+  } catch (error) {
+    alert("Lỗi tài khoản: " + error.message);
+  }
+};
 
-    let currentUser = null;
-    let saveTimer = null;
-    let presenceTimer = null;
-    let presenceListener = null;
-    let lastSaved = "";
+async function saveCharacter() {
+  if (!currentUser || !window.getPixelPlayerData) return;
 
-    window.accountMenu = async () => {
-      if (currentUser) {
-        const choice = prompt(
-          `Đang đăng nhập: ${currentUser.email}\n1 = Đăng xuất\n2 = Lưu nhân vật ngay`
-        );
+  const data = window.getPixelPlayerData();
 
-        if (choice === "1") await signOut(auth);
-        if (choice === "2") await saveCharacter();
-        return;
-      }
+  const payload = {
+    ...data,
+    updatedAt: Date.now()
+  };
 
-      const choice = prompt(
-        "TÀI KHOẢN HUYỀN THOẠI PIXEL\n1 = Đăng ký\n2 = Đăng nhập"
-      );
+  const signature = JSON.stringify(payload);
 
-      if (choice !== "1" && choice !== "2") return;
+  if (signature === lastSaved) return;
 
-      const email = prompt("Nhập email:");
-      if (!email) return;
+  await set(
+    ref(db, `players/${currentUser.uid}/character`),
+    payload
+  );
 
-      const password = prompt("Nhập mật khẩu (ít nhất 6 ký tự):");
-      if (!password) return;
+  lastSaved = signature;
+}
 
-      try {
-        if (choice === "1") {
-          await createUserWithEmailAndPassword(
-            auth, email.trim(), password
-          );
-        } else {
-          await signInWithEmailAndPassword(
-            auth, email.trim(), password
-          );
-        }
-      } catch (error) {
-        alert("Không thể đăng nhập: " + error.message);
-      }
-    };
+async function updatePresence() {
+  if (!currentUser || !window.getPixelPlayerData) return;
 
-    async function saveCharacter() {
-      if (!currentUser || !window.getPixelPlayerData) return;
+  const data = window.getPixelPlayerData();
 
-      const data = window.getPixelPlayerData();
-      const payload = {
-        ...data,
-        updatedAt: Date.now()
-      };
+  await set(ref(db, `presence/${currentUser.uid}`), {
+    uid: currentUser.uid,
+    displayName: currentUser.email?.split("@")[0] || "Lữ khách",
+    x: Math.round(data.x),
+    y: Math.round(data.y),
+    level: data.level,
+    hp: data.hp,
+    lastSeen: Date.now()
+  });
+}
 
-      const signature = JSON.stringify(payload);
-      if (signature === lastSaved) return;
+function listenForPlayers() {
+  if (presenceListener) {
+    presenceListener();
+    presenceListener = null;
+  }
 
-      await set(
-        ref(db, `players/${currentUser.uid}/character`),
-        payload
-      );
+  presenceListener = onValue(
+    ref(db, "presence"),
+    snapshot => {
+      const now = Date.now();
+      const all = snapshot.val() || {};
 
-      lastSaved = signature;
+      remotePlayers = Object.entries(all)
+        .filter(([uid, p]) =>
+          uid !== currentUser?.uid &&
+          p &&
+          Number.isFinite(p.x) &&
+          Number.isFinite(p.y) &&
+          now - (p.lastSeen || 0) < 15000
+        )
+        .map(([uid, p]) => ({
+          uid,
+          displayName: p.displayName || "Lữ khách",
+          x: p.x,
+          y: p.y,
+          level: p.level || 1,
+          hp: p.hp || 100
+        }));
+
+      const online = Object.keys(all).filter(uid => {
+        const p = all[uid];
+        return p && now - (p.lastSeen || 0) < 15000;
+      }).length;
+
+      statusEl.textContent = `Online: ${online}`;
+    },
+    error => {
+      console.error(error);
+      statusEl.textContent = "Firebase: lỗi đọc người chơi";
+    }
+  );
+}
+
+onAuthStateChanged(auth, async user => {
+  currentUser = user;
+
+  clearInterval(saveTimer);
+  clearInterval(presenceTimer);
+
+  remotePlayers = [];
+
+  if (presenceListener) {
+    presenceListener();
+    presenceListener = null;
+  }
+
+  if (!user) {
+    statusEl.textContent = "Firebase: chưa đăng nhập";
+    return;
+  }
+
+  statusEl.textContent = "Firebase: đang kết nối...";
+
+  lastSaved = "";
+
+  try {
+    const characterRef = ref(
+      db,
+      `players/${user.uid}/character`
+    );
+
+    const snap = await get(characterRef);
+
+    if (snap.exists() && window.applyPixelPlayerData) {
+      window.applyPixelPlayerData(snap.val());
     }
 
-    async function updatePresence() {
-      if (!currentUser || !window.getPixelPlayerData) return;
+    const myPresence = ref(db, `presence/${user.uid}`);
 
-      const data = window.getPixelPlayerData();
+    await onDisconnect(myPresence).remove();
 
-      await update(ref(db, `presence/${currentUser.uid}`), {
-        displayName: currentUser.email?.split("@")[0] || "Lữ khách",
-        x: Math.round(data.x),
-        y: Math.round(data.y),
-        level: data.level,
-        lastSeen: Date.now()
-      });
-    }
+    await updatePresence();
 
-    onAuthStateChanged(auth, async (user) => {
-      currentUser = user;
+    listenForPlayers();
 
-      clearInterval(saveTimer);
-      clearInterval(presenceTimer);
+    saveTimer = setInterval(() => {
+      saveCharacter().catch(console.error);
+    }, 8000);
 
-      if (presenceListener) {
-        presenceListener();
-        presenceListener = null;
-      }
+    presenceTimer = setInterval(() => {
+      updatePresence().catch(console.error);
+    }, 2500);
 
-      if (!user) {
-        statusEl.textContent = "Firebase: chưa đăng nhập";
-        return;
-      }
-
-      statusEl.textContent = "Firebase: đang kết nối...";
-      lastSaved = "";
-
-      try {
-        const snap = await get(
-          ref(db, `players/${user.uid}/character`)
-        );
-
-        if (snap.exists() && window.applyPixelPlayerData) {
-          window.applyPixelPlayerData(snap.val());
-        }
-
-        const myPresence = ref(db, `presence/${user.uid}`);
-
-        await onDisconnect(myPresence).remove();
-        await updatePresence();
-
-        saveTimer = setInterval(() => {
-          saveCharacter().catch(console.error);
-        }, 8000);
-
-        presenceTimer = setInterval(() => {
-          updatePresence().catch(console.error);
-        }, 2500);
-
-        presenceListener = onValue(
-          ref(db, "presence"),
-          (snapshot) => {
-            const online = snapshot.exists()
-              ? Object.keys(snapshot.val()).length
-              : 0;
-
-            statusEl.textContent =
-              `Online: ${online} · ${user.email}`;
-          },
-          (error) => {
-            console.error(error);
-            statusEl.textContent = "Firebase: lỗi đọc trạng thái";
-          }
-        );
-
-      } catch (error) {
-        statusEl.textContent = "Firebase: lỗi quyền truy cập";
-        console.error(error);
-
-        alert(
-          "Firebase đã đăng nhập nhưng chưa đọc/ghi được Database.\n" +
-          error.message
-        );
-      }
-    });
-
-    window.addEventListener("beforeunload", () => {
-      saveCharacter().catch(() => {});
-    });
+    statusEl.textContent = "Firebase: Online";
 
   } catch (error) {
-    statusEl.textContent = "Firebase: lỗi cấu hình";
     console.error(error);
+    statusEl.textContent = "Firebase: lỗi kết nối";
+
+    alert("Lỗi Firebase: " + error.message);
   }
-}
+});
+
+window.addEventListener("beforeunload", () => {
+  saveCharacter().catch(() => {});
+});
